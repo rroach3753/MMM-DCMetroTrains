@@ -576,14 +576,29 @@ Module.register("MMM-DCMetroTrains", {
 
   buildFirstLastTrains(summary) {
     const container = makeEl("div", "dcmetro__serviceTimes xsmall dimmed");
-    if (!summary || (!summary.first && !summary.last)) {
+    if (!summary || summary.unavailable) {
       container.textContent = "Scheduled first/last trains unavailable";
       return container;
     }
-    const status = `${summary.incomplete ? " - partial" : ""}${summary.stale ? " - stale" : ""}`;
+    const lines = sortCopy(ensureArray(summary.lines), (a, b) =>
+      this.getLineWeight(a.line) - this.getLineWeight(b.line) || a.direction.localeCompare(b.direction));
+    if (isEmpty(lines)) {
+      container.textContent = `No scheduled departures for selected lines${summary.stale ? " - stale" : ""}`;
+      return container;
+    }
+    const days = new Set(lines.map((line) => line.serviceDay));
+    const day = days.size === 1 ? ` - ${lines[0].serviceDay}` : "";
+    const status = summary.stale ? " - stale" : "";
     container.appendChild(makeEl("div", "dcmetro__serviceTimesTitle",
-      `Scheduled departures - ${summary.serviceDay}${status}`));
-    container.appendChild(makeEl("div", null, `First: ${summary.first || "unavailable"} | Last: ${summary.last || "unavailable"}`));
+      `Scheduled departures${day}${status}`));
+    lines.forEach((line) => {
+      const row = makeEl("div", "dcmetro__serviceTimesRow");
+      row.appendChild(this.buildLineBadge(line.line));
+      const serviceDay = days.size > 1 ? `${line.serviceDay} ` : "";
+      const partial = line.incomplete ? " - partial" : "";
+      row.appendChild(makeEl("span", null, `${line.direction} - ${serviceDay}First: ${line.first || "unavailable"} | Last: ${line.last || "unavailable"}${partial}`));
+      container.appendChild(row);
+    });
     return container;
   },
 

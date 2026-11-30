@@ -6,6 +6,23 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+## [5.0.0] - 2026-11-30
+
+### Breaking Changes
+
+- When `showFirstLastTrains` is enabled, scheduled departures are now shown per
+  configured station code, line, and direction instead of combining linked
+  platforms. Configure each linked station code separately to see all platforms.
+- Global and station-level line filters now apply to first/last schedules.
+
+### Changed
+
+- Calculate scheduled first and last departures using WMATA's rail GTFS feed,
+  including service-date exceptions and after-midnight departures. The existing
+  WMATA API key needs GTFS access, and `npm install` is required after updating.
+- Destination filters do not affect scheduled departures. A direction's last
+  train may not reach its displayed terminal.
+
 ## [4.1.0] - 2026-11-30
 
 ### Added

@@ -108,56 +108,44 @@ function withSnapshotFile(snapshotContent, runAssertions) {
   }
 }
 
-test("station-wide schedules combine linked platforms and handle overnight service", () => {
+function sampleGtfsSchedule() {
+  const service = (first, last, direction) => new Map([["weekday", {
+    first, last, incomplete: false, directionId: direction === "Toward Glenmont" ? "0" : "1",
+    headsigns: new Map([[direction.replace("Toward ", ""), 1]])
+  }]]);
+  const line = (entries) => new Map(entries.map(([direction, first, last]) => [
+    `direction-${direction === "Toward Glenmont" ? "0" : "1"}`, service(first, last, direction)
+  ]));
+  return {
+    stationCodes: new Set(["A01", "C01"]),
+    calendars: [{ serviceId: "weekday", start: "20000101", end: "20991231", weekdays: [true, true, true, true, true, true, true] }],
+    exceptions: new Map(),
+    schedules: new Map([
+      ["A01", new Map([["RD", line([["Toward Glenmont", 19680, 87000], ["Toward Shady Grove", 20100, 87600]])]])],
+      ["C01", new Map([["BL", line([["Toward Franconia-Springfield", 19260, 85860]])],
+        ["OR", line([["Toward New Carrollton", 19560, 87000]])]])]
+    ]),
+    startDate: "20000101",
+    endDate: "20991231"
+  };
+}
+
+test("station schedules respect both line filters but ignore destination filters", () => {
   helper.start();
-  helper.stationLinks = { A01: ["C01"], C01: [] };
-  const monday = {
-    FirstTrains: [{ Time: "05:28" }],
-    LastTrains: [{ Time: "00:10" }]
-  };
-  const friday = {
-    FirstTrains: [{ Time: "05:28" }],
-    LastTrains: [{ Time: "02:10" }]
-  };
-  const saturday = {
-    FirstTrains: [{ Time: "06:28" }],
-    LastTrains: [{ Time: "02:10" }]
-  };
-  const sunday = {
-    FirstTrains: [{ Time: "06:28" }],
-    LastTrains: [{ Time: "00:10" }]
-  };
-  const fetchedAt = Date.parse("2026-11-30T10:00:00Z");
-  helper.stationTimes = {
-    A01: { schedule: { Monday: monday, Friday: friday, Saturday: saturday, Sunday: sunday }, fetchedAt },
-    C01: {
-      schedule: {
-        Monday: { FirstTrains: [{ Time: "05:21" }], LastTrains: [{ Time: "23:51" }, { Time: "00:02" }] },
-        Friday: { FirstTrains: [{ Time: "05:21" }], LastTrains: [{ Time: "01:49" }] },
-        Saturday: { FirstTrains: [{ Time: "06:21" }], LastTrains: [{ Time: "01:49" }] },
-        Sunday: { FirstTrains: [{ Time: "06:21" }], LastTrains: [{ Time: "23:58" }, { Time: "00:02" }] }
-      },
-      fetchedAt
-    }
-  };
-  const mondaySummary = helper.getStationServiceSummary("A01", Date.parse("2026-11-30T15:00:00Z"));
-  assert.equal(mondaySummary.serviceDay, "Monday");
-  assert.equal(mondaySummary.first, "5:21 AM");
-  assert.equal(mondaySummary.last, "12:10 AM Tuesday");
-  assert.equal(mondaySummary.incomplete, false);
-  const sundayOvernight = helper.getStationServiceSummary("A01", Date.parse("2026-11-30T05:05:00Z"));
-  assert.equal(sundayOvernight.serviceDay, "Sunday");
-  assert.equal(sundayOvernight.last, "12:10 AM Monday");
-
-  const overnight = helper.getStationServiceSummary("C01", Date.parse("2026-12-05T05:30:00Z"));
-  assert.equal(overnight.serviceDay, "Friday");
-  assert.equal(overnight.last, "2:10 AM Saturday");
-  assert.equal(helper.getStationServiceSummary("A01", Date.parse("2026-12-05T07:11:00Z")).serviceDay, "Saturday");
-
-  delete helper.stationTimes.C01;
-  assert.equal(helper.getStationServiceSummary("A01", Date.parse("2026-11-30T15:00:00Z")).incomplete, true);
-  helper.stationTimes.A01.failed = true;
-  assert.equal(helper.getStationServiceSummary("A01", Date.parse("2026-11-30T15:00:00Z")).stale, true);
+  helper.config = { lineFilter: ["RD", "BL"], destinationIncludes: ["Glenmont"] };
+  helper.gtfsSchedule = sampleGtfsSchedule();
+  helper.gtfsFetchedAt = Date.parse("2026-11-30T14:00:00Z");
+  const now = Date.parse("2026-11-30T15:00:00Z");
+  const red = helper.getStationServiceSummary({ code: "A01", lineFilter: [] }, now);
+  assert.deepEqual(red.lines.map((line) => [line.line, line.direction, line.first, line.last]), [
+    ["RD", "Toward Glenmont", "5:28 AM", "12:10 AM Tuesday"],
+    ["RD", "Toward Shady Grove", "5:35 AM", "12:20 AM Tuesday"]
+  ]);
+  const filtered = helper.getStationServiceSummary({ code: "C01", lineFilter: ["BL", "OR"] }, now);
+  assert.deepEqual(filtered.lines.map((line) => line.line), ["BL"]);
+  assert.equal(filtered.lines[0].direction, "Toward Franconia-Springfield");
+  assert.equal(filtered.lines[0].first, "5:21 AM");
+  assert.equal(helper.getStationServiceSummary({ code: "B99", lineFilter: [] }, now).unavailable, true);
 });
 
 test("disabled schedules do not issue API requests and station overrides work", async () => {
@@ -169,75 +157,127 @@ test("disabled schedules do not issue API requests and station overrides work", 
   helper.config.showFirstLastTrains = true;
   assert.equal(helper.normalizeStationProfile({ code: "A01", showFirstLastTrains: false }, 0).showFirstLastTrains, false);
   helper.stationProfiles = [{ code: "A01", showFirstLastTrains: false }];
-  const originalGetJson = helper.getJson;
-  helper.getJson = () => { throw new Error("unexpected request"); };
+  const originalFetch = helper.fetchGtfsSchedule;
+  helper.fetchGtfsSchedule = () => { throw new Error("unexpected request"); };
   try {
     await helper.refreshStationTimes();
-    assert.deepEqual(helper.stationTimes, {});
+    assert.equal(helper.gtfsSchedule, null);
   } finally {
-    helper.getJson = originalGetJson;
+    helper.fetchGtfsSchedule = originalFetch;
     helper.stop();
   }
 });
 
-test("schedule fetch retries failed platforms without breaking available schedules", async () => {
+test("GTFS refresh coalesces requests and retains stale data on failure", async () => {
   helper.start();
-  helper.config = { metroBusOnlyMode: false };
+  helper.config = { metroBusOnlyMode: false, lineFilter: [] };
   helper.stopped = false;
-  helper.stationProfiles = [{ code: "A01", showFirstLastTrains: true }];
-  helper.stationLinks = { A01: ["C01"], C01: [] };
-  const originalGetJson = helper.getJson;
-  helper.getJson = async (url) => {
-    if (url.endsWith("C01")) throw new Error("offline");
-    return { StationTimes: [{ Code: "A01", Monday: { FirstTrains: [], LastTrains: [] } }] };
-  };
+  helper.stationProfiles = [{ code: "A01", showFirstLastTrains: true }, { code: "C01", showFirstLastTrains: true }];
+  const originalFetch = helper.fetchGtfsSchedule;
+  let requests = 0;
+  helper.fetchGtfsSchedule = async () => { requests++; return sampleGtfsSchedule(); };
   try {
+    await Promise.all([helper.refreshStationTimes(), helper.refreshStationTimes()]);
+    assert.equal(requests, 1);
+    const saved = helper.gtfsSchedule;
     await helper.refreshStationTimes();
-    assert.ok(helper.stationTimes.A01.schedule);
-    assert.equal(helper.stationTimes.C01.failed, true);
-    assert.ok(helper.stationTimes.C01.nextAttemptAt > Date.now());
+    assert.equal(requests, 1);
+    helper.gtfsNextAttemptAt = 0;
+    let failedRequests = 0;
+    helper.fetchGtfsSchedule = async () => { failedRequests++; throw new Error("offline"); };
+    await helper.refreshStationTimes();
+    assert.equal(helper.gtfsSchedule, saved);
+    assert.equal(helper.gtfsFailed, true);
+    assert.ok(helper.gtfsNextAttemptAt > Date.now());
+    assert.equal(helper.getStationServiceSummary({ code: "A01", lineFilter: [] }).stale, true);
+    await helper.refreshStationTimes();
+    assert.equal(failedRequests, 1);
   } finally {
-    helper.getJson = originalGetJson;
+    helper.fetchGtfsSchedule = originalFetch;
     helper.stop();
   }
 });
 
-test("malformed cached schedules are discarded so retries can recover", async () => {
+test("expired feeds are rejected and GTFS refresh can recover", async () => {
   helper.start();
   helper.config = { metroBusOnlyMode: false };
   helper.stopped = false;
   helper.stationProfiles = [{ code: "A15", showFirstLastTrains: true }];
-  const originalFetchJson = helper.fetchJson;
+  const originalFetch = helper.fetchGtfsSchedule;
   let requests = 0;
-  helper.fetchJson = async () => {
+  helper.fetchGtfsSchedule = async () => {
     requests++;
-    return requests === 1
-      ? { StationTimes: [{ Code: "A15", Monday: {} }] }
-      : { StationTimes: [{ Code: "A15", Monday: { FirstTrains: [{ Time: "05:00" }], LastTrains: [{ Time: "23:31" }] } }] };
+    const feed = sampleGtfsSchedule();
+    if (requests === 1) feed.endDate = "20000102";
+    return feed;
   };
   try {
     await helper.refreshStationTimes();
-    assert.equal(helper.stationTimes.A15.failed, true);
-    helper.stationTimes.A15.nextAttemptAt = 0;
+    assert.equal(helper.gtfsFailed, true);
+    assert.equal(helper.gtfsSchedule, null);
+    helper.gtfsNextAttemptAt = 0;
     await helper.refreshStationTimes();
     assert.equal(requests, 2);
-    const summary = helper.getStationServiceSummary("A15", Date.parse("2026-11-30T15:00:00Z"));
-    assert.equal(summary.first, "5:00 AM");
-    assert.equal(summary.last, "11:31 PM");
+    assert.equal(helper.gtfsFailed, false);
+    assert.ok(helper.gtfsSchedule);
   } finally {
-    helper.fetchJson = originalFetchJson;
+    helper.fetchGtfsSchedule = originalFetch;
     helper.stop();
   }
 });
 
-test("first and last departures render as a single station summary", () => {
+test("a GTFS refresh completing after stop does not publish or mutate state", async () => {
+  helper.start();
+  helper.config = { metroBusOnlyMode: false };
+  helper.stopped = false;
+  helper.stationProfiles = [{ code: "A01", showFirstLastTrains: true }];
+  helper.predictionRefreshCompleted = true;
+  const originalFetch = helper.fetchGtfsSchedule;
+  const originalBroadcast = helper.broadcastData;
+  let resolveFetch;
+  let broadcasts = 0;
+  helper.fetchGtfsSchedule = () => new Promise((resolve) => { resolveFetch = resolve; });
+  helper.broadcastData = () => { broadcasts++; };
+  try {
+    const refresh = helper.refreshStationTimes();
+    helper.stop();
+    resolveFetch(sampleGtfsSchedule());
+    await refresh;
+    assert.equal(helper.gtfsSchedule, null);
+    assert.equal(broadcasts, 0);
+  } finally {
+    helper.fetchGtfsSchedule = originalFetch;
+    helper.broadcastData = originalBroadcast;
+    helper.stop();
+  }
+});
+
+test("first and last departures render separately by line and direction", () => {
   const frontend = loadFrontendModule();
+  frontend.config = { lineOrder: ["RD", "BL", "OR"] };
   const block = frontend.buildFirstLastTrains({
-    serviceDay: "Monday", first: "5:21 AM", last: "12:10 AM Tuesday", incomplete: false, stale: false
+    unavailable: false, stale: false,
+    lines: [
+      { line: "OR", direction: "Toward New Carrollton", serviceDay: "Monday", first: "5:26 AM", last: "12:10 AM Tuesday", incomplete: false },
+      { line: "BL", direction: "Toward Franconia-Springfield", serviceDay: "Monday", first: "5:21 AM", last: "11:51 PM", incomplete: true }
+    ]
   });
   assert.equal(block.children[0].textContent, "Scheduled departures - Monday");
-  assert.equal(block.children[1].textContent, "First: 5:21 AM | Last: 12:10 AM Tuesday");
+  assert.equal(block.children[1].children[0].textContent, "BL");
+  assert.equal(block.children[1].children[1].textContent,
+    "Toward Franconia-Springfield - First: 5:21 AM | Last: 11:51 PM - partial");
+  assert.equal(block.children[2].children[0].textContent, "OR");
   assert.match(frontend.buildFirstLastTrains(null).textContent, /unavailable/);
+  assert.match(frontend.buildFirstLastTrains({ lines: [], stale: false }).textContent, /No scheduled departures/);
+  const mixed = frontend.buildFirstLastTrains({
+    stale: true, lines: [
+      { line: "BL", direction: "Toward Franconia-Springfield", serviceDay: "Saturday", first: "7:15 AM", last: "11:00 PM" },
+      { line: "OR", direction: "Toward New Carrollton", serviceDay: "Friday", first: "5:27 AM", last: "2:00 AM Saturday" }
+    ]
+  });
+  assert.equal(mixed.children[0].textContent, "Scheduled departures - stale");
+  assert.match(mixed.children[1].children[1].textContent, /^Toward Franconia-Springfield - Saturday First:/);
+  assert.match(mixed.children[2].children[1].textContent, /^Toward New Carrollton - Friday First:/);
 });
 
 test("shared request cache pruning drops expired entries and enforces cap", () => {

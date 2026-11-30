@@ -314,6 +314,13 @@
   font-weight: 600;
 }
 
+.dcmetro__serviceTimesRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .dcmetro__forecastChip {
   border-radius: 999px;
   padding: 4px 8px;

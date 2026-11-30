@@ -9,7 +9,7 @@ A full-featured [MagicMirror²](https://github.com/MagicMirrorOrg/MagicMirror) m
 - Station rotation mode for multi-station setups
 - Route-aware grouping by line with sorted arrivals underneath each line header
 - Next-train summary strip for a fast commute glance
-- Optional station-wide scheduled first and last departures
+- Optional per-line and per-direction scheduled first and last departures
 - Line filtering (show only selected rail lines)
 - Destination filtering (keyword includes)
 - Optional display controls for direction, cars, and status badges
@@ -31,7 +31,7 @@ A full-featured [MagicMirror²](https://github.com/MagicMirrorOrg/MagicMirror) m
 - Shared helper-side WMATA request cache and persistent last-known-good fallback
 - Exponential retry backoff with degraded-mode status when the API fails
 
-Current npm/package version is `4.1.0`. See [CHANGELOG.md](CHANGELOG.md) for the full release notes and upgrade details.
+Current npm/package version is `5.0.0`. See [CHANGELOG.md](CHANGELOG.md) for the full release notes and upgrade details.
 
 ## Requirements
 
@@ -43,6 +43,20 @@ This module will not function without a valid API key.
 ## Changelog
 
 See [CHANGELOG.md](CHANGELOG.md) for full release history.
+
+## Upgrade Notes For 5.0.0
+
+When `showFirstLastTrains` is enabled, scheduled departures are now shown per
+line and direction for the configured station code instead of combining linked
+station codes. To see all platforms at a linked station, configure each code
+separately (for example, `A01` and `C01` at Metro Center). Global and
+station-level line filters now apply to these schedules; destination filters
+still do not.
+
+The schedule uses WMATA's rail GTFS feed, so the existing WMATA API key must
+have GTFS access. Run `npm install` after updating to install the new runtime
+dependencies, then restart MagicMirror. Live predictions continue to use the
+existing WMATA APIs.
 
 ## Upgrade Notes For 4.0.0
 
@@ -67,7 +81,7 @@ If you are upgrading from an earlier 1.x install, remove these deprecated option
 - `firstLastTrainMode`
 
 No replacement settings are required for those removed options. `showFirstLastTrains`
-has since been reintroduced with station-wide semantics. All other new features in
+has since been reintroduced with per-line semantics. All other new features in
 3.0.0 are additive and can be adopted incrementally.
 
 ## Installation
@@ -307,7 +321,7 @@ All browser-side module settings are optional and fall back to the defaults show
 | `showStationCode` | Boolean | No | `false` | Shows or hides station code chip in the header. |
 | `showStatus` | Boolean | No | `true` | Shows or hides the status badge column. |
 | `showNextSummary` | Boolean | No | `true` | Shows or hides the top-of-card next-train summary strip. |
-| `showFirstLastTrains` | Boolean | No | `false` | Shows scheduled first and last departures across the physical station, including linked platform codes. Can be overridden per station. |
+| `showFirstLastTrains` | Boolean | No | `false` | Shows scheduled first and last departures per line and direction at the configured station code. Can be overridden per station. |
 | `showMetroBus` | Boolean | No | `false` | Enables the MetroBus predictions section. Off by default. |
 | `metroBusOnlyMode` | Boolean | No | `false` | MetroBus-only compact mode. Hides rail cards/incidents and shows only MetroBus content in a tighter layout. |
 | `showMetroBusHeader` | Boolean | No | `true` | Shows or hides the MetroBus section header label. |
@@ -336,7 +350,8 @@ All browser-side module settings are optional and fall back to the defaults show
 ## Notes
 
 - The WMATA key is accepted only through `WMATA_API_KEY` in the MagicMirror process environment. Renderer-supplied `apiKey` values are ignored.
-- First/last departures are scheduled, not live, and are not filtered by line or destination. The last departure may not serve your destination. Times use Eastern Time and after-midnight departures are labeled with the following day. The prior service day remains visible until its final departure has passed. WMATA's weekly station-times API may not reflect holidays or disruptions. Schedule data refreshes daily; partial, stale, and unavailable schedules are labeled separately from live prediction freshness. `hideWhenNoTrains` still hides station cards without live predictions.
+- First/last departures use WMATA's rail GTFS schedule and are grouped by line and direction for the configured station code. Each direction is labeled using its most common GTFS trip headsign (for example, `Toward Glenmont`). Global and station `lineFilter` settings apply, but destination filters do not; the last departure may not serve the displayed terminal. Times are scheduled, not live, and use Eastern Time. After-midnight departures are labeled with the following day, and each direction's prior service day remains visible until its final departure has passed. The feed can include special service dates, but may not reflect live disruptions. The existing WMATA API key must have GTFS access. The feed refreshes daily; partial, stale, and unavailable schedules are labeled separately from live prediction freshness. `hideWhenNoTrains` still hides station cards without live predictions.
+- Linked station codes remain separate: at Metro Center, configure both `A01` and `C01` to see the Red Line and the Blue/Orange/Silver lines, respectively.
 - Direction labels default to WMATA group values (`1` = Northbound, `2` = Southbound). Set `directionMode: "terminal"` for `Toward <destination>` labels.
 - If incidents fail to load, train predictions continue to update normally.
 - If predictions fail after a successful fetch, the module keeps displaying last-known-good in-memory data and surfaces degraded-mode retry status.

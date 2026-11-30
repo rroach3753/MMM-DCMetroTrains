@@ -1,6 +1,6 @@
 {
   "name": "mmm-dcmetrotrains",
-  "version": "4.1.0",
+  "version": "5.0.0",
   "type": "commonjs",
   "description": "MagicMirror module for live Washington DC Metro train predictions and service alerts",
   "main": "node_helper.js",
@@ -32,5 +32,9 @@
     "js-yaml": "5.5.0",
     "katex": "0.19.1",
     "smol-toml": "1.9.1"
+  },
+  "dependencies": {
+    "csv-parse": "^7.0.3",
+    "yauzl": "^3.4.0"
   }
 }
