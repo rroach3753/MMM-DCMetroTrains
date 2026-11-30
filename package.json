@@ -16,9 +16,9 @@
   },
   "keywords": [
     "magicmirror",
-    "Public-Transport",
-    "wmata",
-    "dc-metro",
+    "Public Transport",
+    "WMATA",
+    "DC Metro",
     "train"
   ],
   "devDependencies": {
