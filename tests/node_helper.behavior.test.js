@@ -108,6 +108,138 @@ function withSnapshotFile(snapshotContent, runAssertions) {
   }
 }
 
+test("station-wide schedules combine linked platforms and handle overnight service", () => {
+  helper.start();
+  helper.stationLinks = { A01: ["C01"], C01: [] };
+  const monday = {
+    FirstTrains: [{ Time: "05:28" }],
+    LastTrains: [{ Time: "00:10" }]
+  };
+  const friday = {
+    FirstTrains: [{ Time: "05:28" }],
+    LastTrains: [{ Time: "02:10" }]
+  };
+  const saturday = {
+    FirstTrains: [{ Time: "06:28" }],
+    LastTrains: [{ Time: "02:10" }]
+  };
+  const sunday = {
+    FirstTrains: [{ Time: "06:28" }],
+    LastTrains: [{ Time: "00:10" }]
+  };
+  const fetchedAt = Date.parse("2026-11-30T10:00:00Z");
+  helper.stationTimes = {
+    A01: { schedule: { Monday: monday, Friday: friday, Saturday: saturday, Sunday: sunday }, fetchedAt },
+    C01: {
+      schedule: {
+        Monday: { FirstTrains: [{ Time: "05:21" }], LastTrains: [{ Time: "23:51" }, { Time: "00:02" }] },
+        Friday: { FirstTrains: [{ Time: "05:21" }], LastTrains: [{ Time: "01:49" }] },
+        Saturday: { FirstTrains: [{ Time: "06:21" }], LastTrains: [{ Time: "01:49" }] },
+        Sunday: { FirstTrains: [{ Time: "06:21" }], LastTrains: [{ Time: "23:58" }, { Time: "00:02" }] }
+      },
+      fetchedAt
+    }
+  };
+  const mondaySummary = helper.getStationServiceSummary("A01", Date.parse("2026-11-30T15:00:00Z"));
+  assert.equal(mondaySummary.serviceDay, "Monday");
+  assert.equal(mondaySummary.first, "5:21 AM");
+  assert.equal(mondaySummary.last, "12:10 AM Tuesday");
+  assert.equal(mondaySummary.incomplete, false);
+  const sundayOvernight = helper.getStationServiceSummary("A01", Date.parse("2026-11-30T05:05:00Z"));
+  assert.equal(sundayOvernight.serviceDay, "Sunday");
+  assert.equal(sundayOvernight.last, "12:10 AM Monday");
+
+  const overnight = helper.getStationServiceSummary("C01", Date.parse("2026-12-05T05:30:00Z"));
+  assert.equal(overnight.serviceDay, "Friday");
+  assert.equal(overnight.last, "2:10 AM Saturday");
+  assert.equal(helper.getStationServiceSummary("A01", Date.parse("2026-12-05T07:11:00Z")).serviceDay, "Saturday");
+
+  delete helper.stationTimes.C01;
+  assert.equal(helper.getStationServiceSummary("A01", Date.parse("2026-11-30T15:00:00Z")).incomplete, true);
+  helper.stationTimes.A01.failed = true;
+  assert.equal(helper.getStationServiceSummary("A01", Date.parse("2026-11-30T15:00:00Z")).stale, true);
+});
+
+test("disabled schedules do not issue API requests and station overrides work", async () => {
+  helper.start();
+  helper.config = { metroBusOnlyMode: false, showFirstLastTrains: false };
+  helper.stopped = false;
+  assert.equal(helper.normalizeStationProfile("A01", 0).showFirstLastTrains, false);
+  assert.equal(helper.normalizeStationProfile({ code: "A01", showFirstLastTrains: true }, 0).showFirstLastTrains, true);
+  helper.config.showFirstLastTrains = true;
+  assert.equal(helper.normalizeStationProfile({ code: "A01", showFirstLastTrains: false }, 0).showFirstLastTrains, false);
+  helper.stationProfiles = [{ code: "A01", showFirstLastTrains: false }];
+  const originalGetJson = helper.getJson;
+  helper.getJson = () => { throw new Error("unexpected request"); };
+  try {
+    await helper.refreshStationTimes();
+    assert.deepEqual(helper.stationTimes, {});
+  } finally {
+    helper.getJson = originalGetJson;
+    helper.stop();
+  }
+});
+
+test("schedule fetch retries failed platforms without breaking available schedules", async () => {
+  helper.start();
+  helper.config = { metroBusOnlyMode: false };
+  helper.stopped = false;
+  helper.stationProfiles = [{ code: "A01", showFirstLastTrains: true }];
+  helper.stationLinks = { A01: ["C01"], C01: [] };
+  const originalGetJson = helper.getJson;
+  helper.getJson = async (url) => {
+    if (url.endsWith("C01")) throw new Error("offline");
+    return { StationTimes: [{ Code: "A01", Monday: { FirstTrains: [], LastTrains: [] } }] };
+  };
+  try {
+    await helper.refreshStationTimes();
+    assert.ok(helper.stationTimes.A01.schedule);
+    assert.equal(helper.stationTimes.C01.failed, true);
+    assert.ok(helper.stationTimes.C01.nextAttemptAt > Date.now());
+  } finally {
+    helper.getJson = originalGetJson;
+    helper.stop();
+  }
+});
+
+test("malformed cached schedules are discarded so retries can recover", async () => {
+  helper.start();
+  helper.config = { metroBusOnlyMode: false };
+  helper.stopped = false;
+  helper.stationProfiles = [{ code: "A15", showFirstLastTrains: true }];
+  const originalFetchJson = helper.fetchJson;
+  let requests = 0;
+  helper.fetchJson = async () => {
+    requests++;
+    return requests === 1
+      ? { StationTimes: [{ Code: "A15", Monday: {} }] }
+      : { StationTimes: [{ Code: "A15", Monday: { FirstTrains: [{ Time: "05:00" }], LastTrains: [{ Time: "23:31" }] } }] };
+  };
+  try {
+    await helper.refreshStationTimes();
+    assert.equal(helper.stationTimes.A15.failed, true);
+    helper.stationTimes.A15.nextAttemptAt = 0;
+    await helper.refreshStationTimes();
+    assert.equal(requests, 2);
+    const summary = helper.getStationServiceSummary("A15", Date.parse("2026-11-30T15:00:00Z"));
+    assert.equal(summary.first, "5:00 AM");
+    assert.equal(summary.last, "11:31 PM");
+  } finally {
+    helper.fetchJson = originalFetchJson;
+    helper.stop();
+  }
+});
+
+test("first and last departures render as a single station summary", () => {
+  const frontend = loadFrontendModule();
+  const block = frontend.buildFirstLastTrains({
+    serviceDay: "Monday", first: "5:21 AM", last: "12:10 AM Tuesday", incomplete: false, stale: false
+  });
+  assert.equal(block.children[0].textContent, "Scheduled departures - Monday");
+  assert.equal(block.children[1].textContent, "First: 5:21 AM | Last: 12:10 AM Tuesday");
+  assert.match(frontend.buildFirstLastTrains(null).textContent, /unavailable/);
+});
+
 test("shared request cache pruning drops expired entries and enforces cap", () => {
   helper.start();
 

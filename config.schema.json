@@ -34,6 +34,7 @@
             "compact": { "type": "boolean" },
             "groupByLine": { "type": "boolean" },
             "showIncidents": { "type": "boolean" },
+            "showFirstLastTrains": { "type": "boolean" },
             "alerts": { "type": "array", "items": { "type": "string" } },
             "priority": { "type": "number" }
           },
@@ -170,6 +171,7 @@
     "showStationCode": { "type": "boolean", "default": false },
     "showStatus": { "type": "boolean", "default": true },
     "showNextSummary": { "type": "boolean", "default": true },
+    "showFirstLastTrains": { "type": "boolean", "default": false },
     "showMetroBus": { "type": "boolean", "default": false },
     "metroBusOnlyMode": { "type": "boolean", "default": false },
     "showMetroBusHeader": { "type": "boolean", "default": true },

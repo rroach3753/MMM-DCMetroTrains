@@ -6,6 +6,17 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-11-30
+
+### Added
+
+- Optional station-wide scheduled first and last departures, including linked
+  platforms and overnight service. Enable with `showFirstLastTrains: true`
+  globally or per station; it is disabled by default.
+- Schedule caching and separate partial, stale, and unavailable indicators.
+  Times are scheduled, not live, and the last departure may not serve every
+  destination.
+
 ## [4.0.0] - 2026-10-18
 
 ### Breaking Changes

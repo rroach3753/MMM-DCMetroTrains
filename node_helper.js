@@ -105,6 +105,9 @@ const MAX_RETRY_DELAY_MS = 300000;
 const MAX_SHARED_CACHE_ENTRIES = 64;
 const MAX_METROBUS_STOPS = 20;
 const METROBUS_FETCH_CONCURRENCY = 4;
+const STATION_TIMES_TTL_MS = 86400000;
+const STATION_TIMES_RETRY_MS = 300000;
+const SERVICE_DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const SNAPSHOT_DIR = path.join(__dirname, ".cache");
 const SNAPSHOT_FILE = path.join(SNAPSHOT_DIR, "dcmetro-last-good.json");
 
@@ -122,6 +125,10 @@ module.exports = NodeHelper.create({
     this.stationProfiles = [];
     this.busStopProfiles = [];
     this.stationCodesByName = {};
+    this.stationLinks = {};
+    this.stationTimes = {};
+    this.stationTimesPending = null;
+    this.predictionRefreshCompleted = false;
     this.retryAttempt = 0;
     this.degradedMode = false;
     this.lastSuccessAt = null;
@@ -339,6 +346,7 @@ module.exports = NodeHelper.create({
     this.instanceId = config.instanceId || null;
     this.stationProfiles = this.resolveStationProfiles();
     this.busStopProfiles = this.resolveMetroBusStopProfiles();
+    this.predictionRefreshCompleted = false;
 
     this.stopped = false;
     this.lifecycleGeneration += 1;
@@ -602,6 +610,11 @@ module.exports = NodeHelper.create({
       return false;
     }
 
+    this.refreshStationTimes(generation).catch((error) => {
+      if (this.isLifecycleActive(generation)) {
+        console.warn("[MMM-DCMetroTrains] Failed to update station schedules:", error.message);
+      }
+    });
     try {
       const metroBusOnly = this.isMetroBusOnlyMode();
       const [predictions, busStops] = await Promise.all([
@@ -618,6 +631,7 @@ module.exports = NodeHelper.create({
 
       // Update state atomically
       this.latestPredictions = predictions;
+      this.predictionRefreshCompleted = true;
       this.latestBusStops = busStops;
       this.latestStations = newStations;
       this.markRefreshHealthy();
@@ -683,6 +697,7 @@ module.exports = NodeHelper.create({
 
     this.stationMap = {};
     this.stationCodesByName = {};
+    this.stationLinks = {};
 
     stations.forEach((station) => {
       const code = String(station.Code || "").trim();
@@ -693,6 +708,8 @@ module.exports = NodeHelper.create({
       }
 
       this.stationMap[code] = name || code;
+      this.stationLinks[code] = normalizeList([station.StationTogether1, station.StationTogether2].filter(Boolean))
+        .filter((related) => related !== code);
 
       if (name) {
         const list = (this.stationCodesByName[name] ??= []);
@@ -725,6 +742,128 @@ module.exports = NodeHelper.create({
     const url = `https://api.wmata.com/StationPrediction.svc/json/GetPrediction/${stationSegment}`;
     const response = await this.getJson(url);
     return response.Trains || [];
+  },
+
+  getRelatedStationCodes(code) {
+    const related = new Set([code]);
+    const pending = [code];
+    while (pending.length) {
+      const current = pending.shift();
+      const links = this.stationLinks[current] || [];
+      const reverse = Object.keys(this.stationLinks)
+        .filter((other) => this.stationLinks[other].includes(current));
+      [...links, ...reverse].forEach((linked) => {
+        if (!related.has(linked)) {
+          related.add(linked);
+          pending.push(linked);
+        }
+      });
+    }
+    return [...related];
+  },
+
+  async refreshStationTimes(generation = this.lifecycleGeneration) {
+    if (!this.isLifecycleActive(generation) || this.isMetroBusOnlyMode() ||
+        !this.stationProfiles.some((profile) => profile.showFirstLastTrains)) {
+      return;
+    }
+    if (this.stationTimesPending) {
+      return this.stationTimesPending;
+    }
+    const codes = [...new Set(this.stationProfiles
+      .filter((profile) => profile.showFirstLastTrains)
+      .flatMap((profile) => this.getRelatedStationCodes(profile.code)))];
+    const now = Date.now();
+    const due = codes.filter((code) => !this.stationTimes[code] || this.stationTimes[code].nextAttemptAt <= now);
+    if (!due.length) {
+      return;
+    }
+    const pending = mapWithConcurrency(due, 4, async (code) => {
+      const url = `https://api.wmata.com/Rail.svc/json/jStationTimes?StationCode=${encodeURIComponent(code)}`;
+      try {
+        const response = await this.getJson(url);
+        const entry = ensureArray(response?.StationTimes).find((item) => item?.Code === code);
+        if (!entry || !SERVICE_DAYS.some((day) =>
+          Array.isArray(entry[day]?.FirstTrains) && Array.isArray(entry[day]?.LastTrains))) {
+          this.requestCache.delete(url);
+          throw new Error("Missing station schedule");
+        }
+        if (this.isLifecycleActive(generation)) {
+          const fetchedAt = Date.now();
+          this.stationTimes[code] = { schedule: entry, fetchedAt, nextAttemptAt: fetchedAt + STATION_TIMES_TTL_MS, failed: false };
+        }
+      } catch (error) {
+        if (this.isLifecycleActive(generation)) {
+          console.warn(`[MMM-DCMetroTrains] Failed to refresh schedule for ${code}:`, error.message);
+          this.stationTimes[code] = {
+            ...this.stationTimes[code],
+            nextAttemptAt: Date.now() + STATION_TIMES_RETRY_MS,
+            failed: true
+          };
+        }
+      }
+    }).then(() => {
+      if (this.isLifecycleActive(generation) && this.predictionRefreshCompleted) {
+        this.latestStations = this.buildStationPayload(this.groupPredictionsByStation(this.latestPredictions), this.latestIncidents);
+        this.broadcastData();
+      }
+    }).finally(() => {
+      if (this.stationTimesPending === pending) this.stationTimesPending = null;
+    });
+    this.stationTimesPending = pending;
+    return pending;
+  },
+
+  getStationServiceSummary(code, now = Date.now()) {
+    const codes = this.getRelatedStationCodes(code);
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/New_York", weekday: "long", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+    }).formatToParts(new Date(now));
+    const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+    const today = SERVICE_DAYS.indexOf(values.weekday);
+    const currentMinute = Number(values.hour) * 60 + Number(values.minute);
+    const parseTime = (value, last) => {
+      const match = /^(\d{1,2}):(\d{2})$/.exec(String(value || ""));
+      if (!match) return null;
+      const hour = Number(match[1]);
+      const minute = Number(match[2]);
+      if (hour > 47 || minute > 59 || (!last && hour > 23)) return null;
+      const total = hour * 60 + minute;
+      return last && hour < 12 ? total + 1440 : total;
+    };
+    const collect = (day, key, last) => codes.flatMap((stationCode) => {
+      const rows = this.stationTimes[stationCode]?.schedule?.[day]?.[key];
+      return ensureArray(rows).map((row) => parseTime(row?.Time, last)).filter((value) => value !== null);
+    });
+    const yesterday = (today + 6) % 7;
+    const previousLast = collect(SERVICE_DAYS[yesterday], "LastTrains", true);
+    const latestPrevious = previousLast.length ? Math.max(...previousLast) : null;
+    const dayIndex = latestPrevious !== null && latestPrevious >= 1440 && currentMinute <= latestPrevious - 1440
+      ? yesterday : today;
+    const day = SERVICE_DAYS[dayIndex];
+    const first = collect(day, "FirstTrains", false);
+    const last = collect(day, "LastTrains", true);
+    const format = (minutes) => {
+      const hour = Math.floor(minutes / 60) % 24;
+      const minute = minutes % 60;
+      return `${hour % 12 || 12}:${String(minute).padStart(2, "0")} ${hour < 12 ? "AM" : "PM"}`;
+    };
+    const latest = last.length ? Math.max(...last) : null;
+    const incomplete = codes.some((stationCode) => {
+      const schedule = this.stationTimes[stationCode]?.schedule?.[day];
+      return !schedule || !Array.isArray(schedule.FirstTrains) || !Array.isArray(schedule.LastTrains);
+    });
+    const stale = codes.some((stationCode) => {
+      const entry = this.stationTimes[stationCode];
+      return entry?.schedule && (entry.failed || now - entry.fetchedAt >= STATION_TIMES_TTL_MS);
+    });
+    return {
+      serviceDay: day,
+      first: first.length ? format(Math.min(...first)) : null,
+      last: latest === null ? null : `${format(latest)}${latest >= 1440 ? ` ${SERVICE_DAYS[(dayIndex + 1) % 7]}` : ""}`,
+      incomplete,
+      stale
+    };
   },
 
   async fetchIncidents() {
@@ -966,6 +1105,8 @@ module.exports = NodeHelper.create({
       groupByLine: isObject && entry.groupByLine != null ? Boolean(entry.groupByLine) : Boolean(this.config.groupByLine),
       showIncidents: isObject && entry.showIncidents != null ? Boolean(entry.showIncidents) : Boolean(this.config.showIncidents),
       alerts: isObject && entry.alerts ? normalizeList(entry.alerts) : normalizeList(this.config.alertRules),
+      showFirstLastTrains: parseBoolean(isObject && entry.showFirstLastTrains != null
+        ? entry.showFirstLastTrains : this.config.showFirstLastTrains, false),
       priority: parseNumber(isObject && entry.priority != null ? entry.priority : index, index)
     };
   },
@@ -1023,7 +1164,8 @@ module.exports = NodeHelper.create({
         nextSummary: limitArray(predictions, this.getConfigNumber("summaryCount", 3)),
         alerts,
         conditionText: condition.text,
-        conditionClass: condition.className
+        conditionClass: condition.className,
+        ...(profile.showFirstLastTrains ? { firstLastTrains: this.getStationServiceSummary(profile.code) } : {})
       };
     });
   },
@@ -1424,7 +1566,11 @@ module.exports = NodeHelper.create({
     this.pendingSnapshot = {
       fetchedAt: this.latestDataTimestamp || Date.now(),
       lastSuccessAt: this.lastSuccessAt || Date.now(),
-      stations: this.latestStations,
+      stations: this.latestStations.map((station) => {
+        const snapshot = { ...station };
+        delete snapshot.firstLastTrains;
+        return snapshot;
+      }),
       busStops: this.latestBusStops,
       incidents: this.latestIncidents
     };
@@ -1487,6 +1633,9 @@ module.exports = NodeHelper.create({
   },
 
   getSharedCacheTtl(url) {
+    if (/\/jStationTimes/i.test(url)) {
+      return STATION_TIMES_TTL_MS;
+    }
     if (/\/jStations/i.test(url)) {
       return 86400000;
     }

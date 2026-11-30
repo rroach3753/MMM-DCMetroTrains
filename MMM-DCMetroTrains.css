@@ -306,6 +306,14 @@
   margin-bottom: 8px;
 }
 
+.dcmetro__serviceTimes {
+  margin-top: 8px;
+}
+
+.dcmetro__serviceTimesTitle {
+  font-weight: 600;
+}
+
 .dcmetro__forecastChip {
   border-radius: 999px;
   padding: 4px 8px;

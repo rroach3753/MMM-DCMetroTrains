@@ -240,6 +240,7 @@ Module.register("MMM-DCMetroTrains", {
     showStationCode: false,
     showStatus: true,
     showNextSummary: true,
+    showFirstLastTrains: false,
     showMetroBus: false,
     metroBusOnlyMode: false,
     showMetroBusHeader: true,
@@ -567,7 +568,23 @@ Module.register("MMM-DCMetroTrains", {
     }
 
     card.appendChild(this.buildArrivals(station, isCompact));
+    if (station.profile.showFirstLastTrains) {
+      card.appendChild(this.buildFirstLastTrains(station.firstLastTrains));
+    }
     return card;
+  },
+
+  buildFirstLastTrains(summary) {
+    const container = makeEl("div", "dcmetro__serviceTimes xsmall dimmed");
+    if (!summary || (!summary.first && !summary.last)) {
+      container.textContent = "Scheduled first/last trains unavailable";
+      return container;
+    }
+    const status = `${summary.incomplete ? " - partial" : ""}${summary.stale ? " - stale" : ""}`;
+    container.appendChild(makeEl("div", "dcmetro__serviceTimesTitle",
+      `Scheduled departures - ${summary.serviceDay}${status}`));
+    container.appendChild(makeEl("div", null, `First: ${summary.first || "unavailable"} | Last: ${summary.last || "unavailable"}`));
+    return container;
   },
 
   buildHeader(station) {
